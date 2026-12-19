@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: ai-apprentice-demo
+    runtime: python
+    plan: free
+    buildCommand: python -m pip install -r requirements.txt
+    startCommand: python -B studio.py
+    healthCheckPath: /
+    envVars:
+      - key: CHATANYWHERE_API_KEY
+        sync: false
