@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 
 from model import ROOT,fields,research,prepare,talk,ask,credential,MODEL
 from sources import BANK,local
+from example import EXAMPLE
+from voice import speak, SAMPLE
 
 DB=ROOT/"demo.sqlite3"
 PORT=int(os.environ.get("PORT",10000))
@@ -46,16 +48,19 @@ def seed(db,owner):
     if db.execute("INSERT OR IGNORE INTO initialized VALUES(?)",(owner,)).rowcount:
         cfg=demo("en")
         pid=db.execute("INSERT INTO projects(owner,name,cfg) VALUES(?,?,?)",(owner,cfg["topic"],dump(cfg))).lastrowid
-        publish(db,pid,cfg,cfg["opening"])
+        publish(db,pid,cfg,cfg["opening"],example=True)
 
-def publish(db,pid,cfg,opening):
+def publish(db,pid,cfg,opening,example=False):
     tid=secrets.randbits(52)+1
+    version=db.execute("SELECT COUNT(*) FROM tasks WHERE pid=?",(pid,)).fetchone()[0]+1
+    cfg=dict(cfg,version=version,example=example)
     db.execute("INSERT INTO tasks(id,pid,cfg,opening) VALUES(?,?,?,?)",(tid,pid,dump(cfg),opening))
     return tid
 
 def public(row):
     cfg=json.loads(row["cfg"])
-    return dict(id=row["id"],pid=row["pid"],**{k:cfg[k] for k in ("name","topic","age","question","lang","tone","gender")})
+    return dict(id=row["id"],pid=row["pid"],example=cfg.get("example",False),version=cfg.get("version",1),
+                **{k:cfg[k] for k in ("name","topic","age","question","lang","tone","gender")})
 
 def greet(cfg,nick):
     name=cfg["name"]
@@ -101,6 +106,7 @@ def action(db,op,data,owner):
             return [public(r) for r in db.execute("SELECT t.* FROM tasks t JOIN projects p ON t.pid=p.id WHERE p.owner=? AND t.live ORDER BY t.rowid DESC",(owner,))]
         projects=[dict(id=r["id"],name=r["name"],cfg=json.loads(r["cfg"])) for r in db.execute("SELECT * FROM projects WHERE owner=? ORDER BY id DESC",(owner,))]
         tasks=[dict(public(r),live=r["live"],count=r["n"]) for r in db.execute("SELECT t.*,(SELECT count(*) FROM sessions WHERE tid=t.id) n FROM tasks t JOIN projects p ON p.id=t.pid WHERE p.owner=? ORDER BY t.live DESC,t.id DESC",(owner,))]
+        tasks.sort(key=lambda t:t["version"], reverse=True)
         return dict(projects=projects,tasks=tasks,topics=[b[0] for b in BANK])
     if op=="new":
         name=fields(data,["name"],en)["name"]
@@ -143,6 +149,19 @@ def action(db,op,data,owner):
         return True
     if op=="reports":
         return [dict(nick=r["nick"],turns=json.loads(r["turns"]),report=json.loads(r["report"] or "null")) for r in db.execute("SELECT * FROM sessions WHERE tid=? ORDER BY rowid DESC",(data["tid"],))]
+    if op=="example":
+        row=one("SELECT t.* FROM tasks t JOIN projects p ON p.id=t.pid WHERE t.id=? AND p.owner=?",data["tid"],owner)
+        if not public(row)["example"]: raise ValueError("No example for this release.")
+        return EXAMPLE
+    if op=="sample":
+        return speak(SAMPLE,data.get("gender"))
+    if op=="exampleVoice":
+        i=data["round"]
+        if not isinstance(i,int) or not 0<=i<len(EXAMPLE): raise ValueError("Unknown round.")
+        return speak(EXAMPLE[i][0],"Boy")
+    if op=="voice":
+        row=one("SELECT s.turns,t.cfg FROM sessions s JOIN tasks t ON t.id=s.tid WHERE s.id=? AND t.live",data["sid"])
+        return speak(json.loads(row["turns"])[-1]["text"],json.loads(row["cfg"])["gender"])
     if op in ("task","begin"):
         row=one("SELECT * FROM tasks WHERE id=? AND live",data["tid"])
         if op=="task":
@@ -215,11 +234,12 @@ class Handler(BaseHTTPRequestHandler):
             with closing(sqlite3.connect(DB,timeout=15)) as db,db:
                 db.row_factory=sqlite3.Row
                 result=action(db,op,req,owner)
+            if isinstance(result,bytes):
+                return self.send(200,result,"audio/wav")
             status=200
         except ValueError as exc:
             status,result=400,dict(error=str(exc))
         except Exception:
-
             status,result=500,dict(error="Request failed. Please retry.")
         self.send(status,dump(result).encode(),"application/json")
 

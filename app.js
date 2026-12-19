@@ -31,8 +31,7 @@ Object.assign(icons,{
  back:'<path d="M20 12H4l7-7m-7 7 7 7"/>'
 })
 let autoSpeak=localStorage.autoSpeak!=='off',voiceRun=0,speaking=false
-const synth=window.speechSynthesis
-synth?.getVoices()
+
 function soundLabel(){return icon(autoSpeak?'sound':'silent')+'<span>'+(autoSpeak?'Voice on':'Muted')+'</span>'}
 function voiceState(active){
  speaking=active
@@ -44,37 +43,54 @@ function voiceState(active){
  const demo=$('[data-do="sample"]')
  if(demo)demo.textContent=active?('Stop preview'):('Preview voice')
 }
+let audioContext,playing,voiceButton,voiceRequest
 function stopVoice(){
  voiceRun++
- synth?.cancel()
+ voiceRequest?.abort()
+ voiceRequest=null
+ if(playing){playing.onended=null;playing.stop();playing=null}
+ if(voiceButton){voiceButton.textContent='Play Stefan';voiceButton=null}
  voiceState(false)
 }
-async function readLine(preview=false){
+async function readLine(preview=false,exampleButton=null){
  stopVoice()
  const stamp=voiceRun
- const learner=preview?cfg:task
- const line=preview?('Hi! I have a question. If the forces are equal, why does the little car slow down more?'):session.turns.at(-1).text
- const button=$(preview?'[data-do="sample"]':'[data-do="replay"]')
- if(button)button.textContent=('Loading…')
- function unavailable(){
+ const button=exampleButton||$(preview?'[data-do="sample"]':'[data-do="replay"]')
+ const line=exampleButton?exampleButton.closest('.example-round').querySelector('.spoken').textContent:
+   preview?'If the forces are equal, why does the little car slow down so much more?':session.turns.at(-1).text
+ const data=exampleButton?{op:'exampleVoice',round:+exampleButton.dataset.index}:
+            preview?{op:'sample',gender:cfg.gender}:{op:'voice',sid:session.id}
+ voiceButton=exampleButton
+ const request=voiceRequest=new AbortController()
+ if(button)button.textContent='Loading…'
+ try{
+   audioContext??=new AudioContext()
+   await audioContext.resume()
+   if(stamp!==voiceRun)return
+   const res=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:request.signal})
+   if(!res.ok)throw Error()
+   const bytes=await res.arrayBuffer()
+   const levels=wavLevels(bytes)
+   const audio=await audioContext.decodeAudioData(bytes)
+   if(stamp!==voiceRun)return
+   playing=audioContext.createBufferSource()
+   playing.buffer=audio
+   playing.connect(audioContext.destination)
+   playing.onended=()=>{if(stamp===voiceRun){playing=null;stopVoice()}}
+   const start=audioContext.currentTime
+   playing.start()
+   if(exampleButton)exampleButton.textContent='Stop'
+   else{
+    voiceState(true)
+    mouthStart(line,{get currentTime(){return audioContext.currentTime-start}},levels)
+   }
+ }catch(e){
    if(stamp!==voiceRun)return
    stopVoice()
-   notify(('Check your device voices and browser playback permissions.'))
+   notify('Voice unavailable. Check audio permissions or try replaying the line.')
  }
- if(!synth)return unavailable()
- const girl=isGirl(learner)
- const voices=(synth?.getVoices()||[]).filter(v=>v.lang.toLowerCase().startsWith('en'))
- const match=girl?/Yaoyao|Huihui|Zira|Samantha|Tingting/i:/Kangkang|David|Mark|Daniel/i
- const voice=voices.find(v=>match.test(v.name))||voices.find(v=>v.lang===('en-US'))||voices[0]
- if(!voice && voices.length)return unavailable()
- const words=new SpeechSynthesisUtterance(line.replaceAll('−',('minus ')).replace(/(\d)\s*N\b/g,'$1 newtons'))
- words.lang=voice?.lang||'en-US';if(voice)words.voice=voice;words.pitch=girl?1.38:match.test(voice?.name)?1.26:1.05;words.rate=girl?1.03:1
- words.onstart=()=>{if(stamp===voiceRun){voiceState(true);mouthStart(words.text)}}
- words.onboundary=e=>{if(stamp===voiceRun){anchorTime=performance.now();anchorIndex=e.charIndex}}
- words.onend=()=>{if(stamp===voiceRun)voiceState(false)}
- words.onerror=unavailable
- synth.speak(words)
 }
+dialog.addEventListener('close',()=>{if(voiceButton)stopVoice()})
 window.addEventListener('pagehide',stopVoice)
 function header(){
  document.documentElement.lang=lang;document.title=('AI Apprentice · Physics Lab')
@@ -91,6 +107,7 @@ function notify(message){
 }
 function error(e){notify(e instanceof TypeError?('Connection failed. Check the server.'):e.message)}
 function popup(title,content){
+ if(speaking||voiceRequest)stopVoice()
  if(dialog.contains($('#notice')))document.body.append($('#notice'))
  dialog.innerHTML='<div class="row"><h2>'+esc(title)+'</h2>'+btn('close','×','plain')+'</div>'+content
  if(!dialog.open)dialog.showModal();dialog.scrollTop=0
@@ -137,10 +154,23 @@ function summary(){
  ${status()?'<div class="live">'+icon('check')+('A version is live')+btn('share',('Share'),'text','data-id="'+status().id+'"')+'</div>':''}`
 }
 function historyPanel(){
- let tasks=db.tasks.filter(x=>x.pid===project.id)
+ const tasks=db.tasks.filter(x=>x.pid===project.id)
  if(!tasks.length)return ''
- return '<section class="panel history"><h3>'+('Release history')+'</h3>'+tasks.map((v,i)=>`<div class="row"><span>v${tasks.length-i} · ${esc(v.topic)} · ${esc(v.name)}</span>
- <div class="actions">${btn('reports',('Sessions')+' ('+v.count+')','text','data-id="'+v.id+'"')}${v.live?btn('share',('Share'),'text','data-id="'+v.id+'"')+btn('hide',('Unpublish'),'plain','data-id="'+v.id+'"'):'<small>'+('Offline')+'</small>'}</div></div>`).join('')+'</section>'
+ return '<section class="panel history"><h3>Release history</h3>'+tasks.map(v=>`<div class="row"><span>v${v.version} · ${esc(v.topic)} · ${esc(v.name)}</span>
+ <div class="actions">${btn('reports','Sessions ('+v.count+')','text','data-id="'+v.id+'"')}${v.live?btn('share','Share','text','data-id="'+v.id+'"')+btn('hide','Unpublish','plain','data-id="'+v.id+'"'):'<small>Offline</small>'}</div></div>
+ ${v.example?exampleCard(v.id):''}`).join('')+'</section>'
+}
+function exampleCard(id){
+ return `<button class="example-card" data-do="example" data-id="${id}">${icon('chat')}<span>Stefan and the truck collision<small>Example from Figure 1 · 3 rounds</small></span><span>View dialogue</span>${icon('arrow')}</button>`
+}
+async function showExample(id){
+ stopVoice()
+ const rounds=await api('example',{tid:id})
+ const body=rounds.map(([question,answer],i)=>`<section class="example-round">
+ <div class="round-title"><span>0${i+1} · ${['Initial idea','First follow-up','Second follow-up'][i]}</span>${btn('playExample','Play Stefan','text','data-index="'+i+'"')}</div>
+ <div class="bubble ai"><small>Stefan</small><span class="spoken">${esc(question)}</span></div>
+ <div class="bubble student"><small>Student</small>${esc(answer)}</div></section>`).join('')
+ popup("Newton’s third law",'<div class="case-note">Figure 1 · Original demonstration<br>The authors scripted the student’s replies. The platform generated Stefan’s two follow-up questions.</div>'+body)
 }
 function field(key,label,placeholder='',rows=0,extra=''){
  let attrs=' data-field="'+key+'" placeholder="'+esc(placeholder)+'" '+extra
@@ -325,9 +355,13 @@ async function act(b){
    await api('hide',{tid:id});await studio(project.id)
   }return
  }
+ if(op==='example')return showExample(id)
+ if(op==='playExample'){if(voiceButton===b)stopVoice();else void readLine(false,b);return}
  if(op==='reports'){
   let list=await api('reports',{tid:id})
-  popup(('Sessions'),list.map((r,j)=>'<details><summary>'+esc(r.nick||('Anonymous'))+' · '+(j+1)+'</summary>'+transcript(r,db.tasks.find(v=>v.id===id).name)+'</details>').join('')||'<p>'+('No sessions yet.')+'</p>');return
+  const release=db.tasks.find(v=>v.id===id)
+  const example=release.example?exampleCard(id)+'<h3>Recorded sessions ('+list.length+')</h3>':''
+  popup('Sessions',example+(list.map((r,j)=>'<details><summary>'+esc(r.nick||('Anonymous'))+' · '+(j+1)+'</summary>'+transcript(r,db.tasks.find(v=>v.id===id).name)+'</details>').join('')||'<p>'+('No sessions yet.')+'</p>'));return
  }
  if(op==='copy'){
   try{await navigator.clipboard.writeText($('#link').value)}catch{$('#link').select();if(!document.execCommand('copy'))return notify(('Press Ctrl+C to copy.'))}
@@ -338,17 +372,18 @@ async function act(b){
   popup(('Connection successful'),'<p>ChatAnywhere · '+esc(result.model)+'</p><p>'+('Key source')+' '+esc(result.source)+'</p>')
   return
  }
- if(op==='sample')return speaking?stopVoice():readLine(true)
+ if(op==='sample'){if(speaking||voiceRequest)stopVoice();else void readLine(true);return}
  if(op==='sound'){
   autoSpeak=!autoSpeak;localStorage.autoSpeak=autoSpeak?'on':'off'
   b.innerHTML=soundLabel()
   if(!autoSpeak)stopVoice();else if(session)readLine()
   return
  }
- if(op==='replay'){if(speaking)stopVoice();else readLine();return}
+ if(op==='replay'){if(speaking||voiceRequest)stopVoice();else readLine();return}
  if(op==='log'){popup(('Conversation'),transcript(session,task.name));return}
  if(op==='restart'){stopVoice();session=null;localStorage.removeItem('session'+tid);chat();return}
  if(op==='begin'){
+  if(autoSpeak&&window.AudioContext){audioContext??=new AudioContext();void audioContext.resume()}
   session=await api('begin',{tid,nick:$('#nick').value});localStorage['session'+tid]=session.id;chat(true);return
  }
  if(op==='answer'||op==='feedback'){

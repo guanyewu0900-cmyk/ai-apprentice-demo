@@ -1,1 +1,2 @@
-# Standard library only.
+sherpa-onnx==1.13.8
+numpy>=1.26,<3

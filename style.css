@@ -98,6 +98,17 @@ summary{cursor:pointer}
 .ref{display:block;font-size:13px;overflow-wrap:anywhere;margin:7px 0}
 .ref:hover,.text:hover{text-decoration:underline}
 .history{margin-top:20px}
+.example-card{width:100%;margin:12px 0 6px;padding:14px 16px;background:#effbf8;border-color:#bbe8df;color:var(--teal);text-align:left;gap:12px}
+.example-card span:first-of-type{flex:1;color:var(--ink);font-weight:500}
+.example-card small{display:block;font-weight:400;color:var(--dim)}
+dialog:has(.example-round),dialog:has(.example-card){width:min(680px,95%);max-height:87vh;overscroll-behavior:contain}
+dialog .example-card{margin-bottom:22px}
+.case-note{padding:12px 16px;border-left:3px solid var(--teal);color:var(--dim);font-size:14px;background:#f4f9fb}
+.round-title{display:flex;align-items:center;justify-content:space-between;color:var(--teal);font-size:14px;gap:6px}
+.example-round{margin-top:16px;border-top:1px solid var(--line);padding-top:12px}
+.example-round .bubble{margin:9px 0;max-width:92%;line-height:1.55}
+.example-round .bubble.student{margin-left:auto}
+@media(max-width:550px){.example-card span:last-of-type{display:none}.example-card{padding:12px 10px}.round-title{flex-wrap:wrap}}
 .history .row{margin-top:12px;border-top:1px solid var(--line);padding-top:10px;flex-wrap:wrap}
 .empty{text-align:center;padding:60px 10px}
 .empty .avatar{width:200px}

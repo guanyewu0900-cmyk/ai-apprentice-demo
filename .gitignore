@@ -4,3 +4,4 @@
 .env*
 __pycache__/
 *.pyc
+kitten-nano-en-v0_8-int8/
